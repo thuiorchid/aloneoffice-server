@@ -45,7 +45,8 @@ const sqlDataBaseType = {
   mariaDB: 'mariadb',
   msSql: 'mssql',
   postgreSql: 'postgres',
-  oracle: 'oracle'
+  oracle: 'oracle',
+  memory: 'memory'
 };
 
 const connectorUtilities = require('./connectorUtilities');
@@ -58,7 +59,9 @@ const cfgTableResult = configSql.get('tableResult');
 const cfgTableChanges = configSql.get('tableChanges');
 const maxPacketSize = configSql.get('max_allowed_packet'); // The default size for a query to the database is 1Mb - 1 (because it does not write 1048575, but writes 1048574)
 const cfgBottleneckGetChanges = config.util.cloneDeep(config.get('bottleneck.getChanges'));
-const dbType = configSql.get('type');
+const profile = (process.env.PRODUCT_PROFILE || '').trim().toLowerCase();
+const dbType = (process.env.DB_TYPE || '').trim().toLowerCase()
+  || ((profile === 'word-only' || profile === 'office-suite') ? sqlDataBaseType.memory : configSql.get('type'));
 
 const reservoirMaximum = cfgBottleneckGetChanges.reservoirIncreaseMaximum || cfgBottleneckGetChanges.reservoirRefreshAmount;
 const group = new bottleneck.Group(cfgBottleneckGetChanges);
@@ -75,6 +78,9 @@ switch (dbType) {
     break;
   case sqlDataBaseType.oracle:
     dbInstance = require('./oracleConnector');
+    break;
+  case sqlDataBaseType.memory:
+    dbInstance = require('./memoryConnector');
     break;
   default:
     dbInstance = require('./postgreConnector');

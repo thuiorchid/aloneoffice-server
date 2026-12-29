@@ -77,10 +77,6 @@ const aiProxyHandler = require('./ai/aiProxyHandler');
 const runtimeConfigManager = require('./../../Common/sources/runtimeConfigManager');
 const {installShutdownHandlers, resolveShutdownTimeout, trackUpgradedSockets, waitForServerClose} = require('./serverShutdown');
 const {startHttpServer} = require('./serverStartup');
-const metrics = require('./../../Common/sources/metrics');
-const os = require('os');
-
-const DOCUMENTS_LIST_LIMIT = 100;
 
 const cfgWopiEnable = config.get('wopi.enable');
 const cfgWopiDummyEnable = config.get('wopi.dummy.enable');
@@ -200,6 +196,17 @@ try {
 // If you want to use 'development' and 'production',
 // then with app.settings.env (https://github.com/strongloop/express/issues/936)
 // If error handling is needed, now it's like this https://github.com/expressjs/errorhandler
+const productProfile = (process.env.PRODUCT_PROFILE || '').trim().toLowerCase();
+const isMemoryQueueMode =
+  (process.env.QUEUE_TYPE || '').trim().toLowerCase() === 'memory' ||
+  productProfile === 'word-only' ||
+  productProfile === 'office-suite';
+
+if (isMemoryQueueMode && process.env.IN_PROCESS_CONVERTER !== 'false') {
+  require('./../../FileConverter/sources/converter').run();
+  operationContext.global.logger.info('Started in-process FileConverter worker (memory queue mode)');
+}
+
 docsCoServer.install(server, app, startupError => {
   const started = startHttpServer({
     server,
@@ -328,12 +335,6 @@ docsCoServer.install(server, app, startupError => {
 
   app.get('/internal/connections/edit', docsCoServer.getEditorConnectionsCount);
 
-  metrics.registerDocServiceMetrics(docsCoServer.getConnections, docsCoServer.getConvertQueueLength);
-  metrics.registerHostMetrics([config.get('storage.fs.folderPath'), os.tmpdir()]);
-  app.get('/internal/metrics', utils.checkClientIp, metrics.handler);
-  app.get('/internal/documents', utils.checkClientIp, (req, res) => {
-    res.json(metrics.summarizeDocuments(docsCoServer.getConnections(), DOCUMENTS_LIST_LIMIT));
-  });
   //todo dest
   const fileForms = multer({limits: {fieldSize: cfgDownloadMaxBytes}});
   app.get('/hosting/discovery', checkWopiEnable, utils.checkClientIp, wopiClient.discovery);

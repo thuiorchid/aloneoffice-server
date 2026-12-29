@@ -131,6 +131,21 @@ async function fillStandardHeaders(ctx, headers, url, access_token) {
  * @param {Object} userAuth - User authentication details
  * @returns {Object} - Object containing URL and headers
  */
+function redactWopiUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
+  return rawUrl.replace(/([?&]access_token=)[^&]*/gi, '$1[REDACTED]');
+}
+
+function redactWopiHeaders(headers) {
+  if (!headers || typeof headers !== 'object') return headers;
+  const out = {};
+  const sensitive = new Set(['authorization', 'x-wopi-proof', 'x-wopi-proofold']);
+  for (const key of Object.keys(headers)) {
+    out[key] = sensitive.has(key.toLowerCase()) ? '[REDACTED]' : headers[key];
+  }
+  return out;
+}
+
 async function getWopiFileUrl(ctx, fileInfo, userAuth) {
   const tenMaxDownloadBytes = ctx.getCfg('FileConverter.converter.maxDownloadBytes', cfgMaxDownloadBytes);
   let url;
@@ -151,7 +166,7 @@ async function getWopiFileUrl(ctx, fileInfo, userAuth) {
     kind = 'contents';
     access_token = userAuth.access_token;
   }
-  ctx.logger.debug('getWopiFileUrl url=%s; headers=%j', url, headers);
+  ctx.logger.debug('getWopiFileUrl url=%s; headers=%j', redactWopiUrl(url), redactWopiHeaders(headers));
   return {url, headers, kind, access_token};
 }
 
@@ -189,6 +204,8 @@ function blockWopiRedirect(_options, responseDetails) {
 module.exports = {
   getWopiFileUrl,
   withoutUrlBoundHeaders,
+  redactWopiUrl,
+  redactWopiHeaders,
   fillStandardHeaders,
   blockWopiRedirect,
   isHttpScheme

@@ -146,6 +146,13 @@ async function getTemplatesFolderExts(ctx) {
   return templatesFolderExtsCache;
 }
 
+const getProductProfile = () => (process.env.PRODUCT_PROFILE || '').trim().toLowerCase();
+const isWordOnlyProfile = () => getProductProfile() === 'word-only';
+const isOfficeSuiteProfile = () => getProductProfile() === 'office-suite';
+const isSingleUserProfile = () => isWordOnlyProfile() || isOfficeSuiteProfile();
+const OFFICE_SUITE_ALLOWED_EXTS = new Set(['docx', 'odt', 'doc', 'xlsx', 'ods', 'xls', 'csv', 'pptx', 'odp', 'ppt', 'pdf']);
+const filterOfficeSuiteExts = arr => (Array.isArray(arr) ? arr.filter(ext => OFFICE_SUITE_ALLOWED_EXTS.has(String(ext).toLowerCase())) : []);
+
 function discovery(req, res) {
   return co(function* () {
     const xml = xmlbuilder2.create({version: '1.0', encoding: 'utf-8'});
@@ -187,17 +194,30 @@ function discovery(req, res) {
       const tenWopiHost = ctx.getCfg('wopi.host', cfgWopiHost);
 
       const baseUrl = tenWopiHost || utils.getBaseUrlByRequest(ctx, req);
-      const names = ['Word', 'Excel', 'PowerPoint', 'Pdf'];
-      const favIconUrls = [tenWopiFavIconUrlWord, tenWopiFavIconUrlCell, tenWopiFavIconUrlSlide, tenWopiFavIconUrlPdf];
-      const exts = [
-        {targetext: 'docx', view: tenWopiWordView, edit: tenWopiWordEdit},
-        {targetext: 'xlsx', view: tenWopiCellView, edit: tenWopiCellEdit},
-        {targetext: 'pptx', view: tenWopiSlideView, edit: tenWopiSlideEdit},
-        {targetext: null, view: tenWopiPdfView, edit: tenWopiPdfEdit}
-      ];
-      const documentTypes = [`word`, `cell`, `slide`, `pdf`];
+      const wordOnly = isWordOnlyProfile();
+      const officeSuite = isOfficeSuiteProfile();
+      const names = wordOnly ? ['Word'] : ['Word', 'Excel', 'PowerPoint', 'Pdf'];
+      const favIconUrls = wordOnly
+        ? [tenWopiFavIconUrlWord]
+        : [tenWopiFavIconUrlWord, tenWopiFavIconUrlCell, tenWopiFavIconUrlSlide, tenWopiFavIconUrlPdf];
+      const exts = wordOnly
+        ? [{targetext: 'docx', view: [], edit: ['docx']}]
+        : officeSuite
+          ? [
+              {targetext: 'docx', view: filterOfficeSuiteExts(tenWopiWordView), edit: filterOfficeSuiteExts(tenWopiWordEdit)},
+              {targetext: 'xlsx', view: filterOfficeSuiteExts(tenWopiCellView), edit: filterOfficeSuiteExts(tenWopiCellEdit)},
+              {targetext: 'pptx', view: filterOfficeSuiteExts(tenWopiSlideView), edit: filterOfficeSuiteExts(tenWopiSlideEdit)},
+              {targetext: null, view: filterOfficeSuiteExts(tenWopiPdfView), edit: filterOfficeSuiteExts(tenWopiPdfEdit)}
+            ]
+          : [
+              {targetext: 'docx', view: tenWopiWordView, edit: tenWopiWordEdit},
+              {targetext: 'xlsx', view: tenWopiCellView, edit: tenWopiCellEdit},
+              {targetext: 'pptx', view: tenWopiSlideView, edit: tenWopiSlideEdit},
+              {targetext: null, view: tenWopiPdfView, edit: tenWopiPdfEdit}
+            ];
+      const documentTypes = wordOnly ? [`word`] : [`word`, `cell`, `slide`, `pdf`];
       //todo check sdkjs-ooxml addon
-      const addVisio = tenWopiDiagramView.length > 0 || tenWopiDiagramEdit.length > 0;
+      const addVisio = !wordOnly && !officeSuite && (tenWopiDiagramView.length > 0 || tenWopiDiagramEdit.length > 0);
       if (addVisio) {
         names.push('Visio');
         favIconUrls.push(tenWopiFavIconUrlDiagram);
@@ -615,15 +635,16 @@ async function checkAndReplaceEmptyFile(ctx, fileInfo, wopiSrc, access_token, ac
     const {filePath, size, templateFileType} = await getNewFileTemplateMeta(ctx, lang, ui, fileType);
     const templateFileStream = createReadStream(filePath);
     const postRes = await putFile(ctx, wopiParams, undefined, templateFileStream, size, fileInfo.UserId, false, false, false, templateFileType);
-    if (postRes) {
-      //update Size
-      fileInfo.Size = size;
-      const body = parsePutFileResponse(ctx, postRes);
-      //collabora nexcloud connector
-      if (body?.LastModifiedTime) {
-        //update LastModifiedTime
-        fileInfo.LastModifiedTime = body.LastModifiedTime;
-      }
+    if (!postRes) {
+      throw new Error('wopi: failed to initialize empty file via PutFile');
+    }
+    //update Size
+    fileInfo.Size = size;
+    const body = parsePutFileResponse(ctx, postRes);
+    //collabora nexcloud connector
+    if (body?.LastModifiedTime) {
+      //update LastModifiedTime
+      fileInfo.LastModifiedTime = body.LastModifiedTime;
     }
   }
 }
@@ -752,11 +773,24 @@ function getEditorHtml(req, res) {
       ctx.setUserSessionId(usid);
 
       ctx.logger.info('wopiEditor start');
-      ctx.logger.debug(`wopiEditor req.url:%s`, req.url);
-      ctx.logger.debug(`wopiEditor req.query:%j`, req.query);
-      ctx.logger.debug(`wopiEditor req.body:%j`, req.body);
+      ctx.logger.debug('wopiEditor req.url:%s', wopiUtils.redactWopiUrl(req.url));
+      ctx.logger.debug('wopiEditor req.query:%j', req.query);
+      ctx.logger.debug('wopiEditor req.body: hasAccessToken=%s access_token_ttl=%s', !!req.body?.access_token, req.body?.access_token_ttl);
       params.apiQuery = `?${constants.SHARD_KEY_WOPI_NAME}=${encodeURIComponent(wopiSrc)}`;
       params.documentType = req.params.documentType;
+      params.singleUser = isSingleUserProfile();
+      if (isWordOnlyProfile() && params.documentType !== 'word') {
+        ctx.logger.warn('wopiEditor: unsupported documentType "%s" in word-only profile', params.documentType);
+        params.statusCode = 400;
+        params.fileInfo = {};
+        return;
+      }
+      if (isOfficeSuiteProfile() && !['word', 'cell', 'slide', 'pdf'].includes(params.documentType)) {
+        ctx.logger.warn('wopiEditor: unsupported documentType "%s" in office-suite profile', params.documentType);
+        params.statusCode = 400;
+        params.fileInfo = {};
+        return;
+      }
       let mode = req.params.mode;
       const sc = req.query['sc'];
       const lang = req.query['lang'];
@@ -792,6 +826,18 @@ function getEditorHtml(req, res) {
         userAuth.wopiSrc = wopiSrc;
       }
       const fileType = getFileTypeByInfo(fileInfo);
+      if (isWordOnlyProfile() && fileType !== 'docx') {
+        ctx.logger.warn('wopiEditor: unsupported fileType "%s" in word-only profile (only docx is supported)', fileType);
+        params.statusCode = 415;
+        params.fileInfo = {};
+        return;
+      }
+      if (isOfficeSuiteProfile() && !OFFICE_SUITE_ALLOWED_EXTS.has(fileType)) {
+        ctx.logger.warn('wopiEditor: unsupported fileType "%s" in office-suite profile', fileType);
+        params.statusCode = 415;
+        params.fileInfo = {};
+        return;
+      }
       if (!shutdownFlag) {
         yield checkAndReplaceEmptyFile(ctx, fileInfo, wopiSrc, access_token, access_token_ttl, lang, ui, fileType);
       }
@@ -822,8 +868,20 @@ function getEditorHtml(req, res) {
       ctx.logger.error('wopiEditor error:', err);
       params.fileInfo = {};
     } finally {
-      ctx.logger.debug('wopiEditor render params=%j', params);
+      ctx.logger.debug('wopiEditor render documentType=%s mode=%s key=%s', params.documentType, params.userAuth?.mode, params.key);
       try {
+        const frameOrigin = params.fileInfo?.PostMessageOrigin || (() => {
+          try {
+            return params.userAuth?.wopiSrc ? new URL(params.userAuth.wopiSrc).origin : null;
+          } catch {
+            return null;
+          }
+        })();
+        const extraAncestors = (ctx.getCfg('wopi.frameAncestors', process.env.WOPI_FRAME_ANCESTORS || '') || '').trim();
+        const ancestors = ["'self'", frameOrigin, extraAncestors].filter(Boolean).join(' ');
+        if ((frameOrigin || extraAncestors) && !res.getHeader('Content-Security-Policy')) {
+          res.setHeader('Content-Security-Policy', `frame-ancestors ${ancestors}`);
+        }
         res.render('editor-wopi', params);
       } catch (err) {
         ctx.logger.error('wopiEditor error:', err);
@@ -891,7 +949,7 @@ function getConverterHtml(req, res) {
     } catch (err) {
       ctx.logger.error('convert-and-edit error:', err);
     } finally {
-      ctx.logger.debug('convert-and-edit render params=%j', params);
+      ctx.logger.debug('convert-and-edit render documentType=%s key=%s', params.documentType, params.key);
       try {
         res.render('convert-and-edit-wopi', params);
       } catch (err) {
@@ -949,7 +1007,7 @@ function putFile(
         }
         headers['Content-Type'] = mime.getType(optContentTypeExt || getFileTypeByInfo(fileInfo));
 
-        ctx.logger.debug('wopi PutFile request uri=%s headers=%j', uri, headers);
+        ctx.logger.debug('wopi PutFile request uri=%s headers=%j', wopiUtils.redactWopiUrl(uri), wopiUtils.redactWopiHeaders(headers));
         if (typeof dataStream === 'function') {
           const streamObj = yield dataStream();
           dataStream = streamObj.readStream;
@@ -995,7 +1053,7 @@ function putRelativeFile(ctx, wopiSrc, access_token, data, dataStream, dataSize,
       yield wopiUtils.fillStandardHeaders(ctx, headers, uri, access_token);
       headers['Content-Type'] = mime.getType(suggestedExt);
 
-      ctx.logger.debug('wopi putRelativeFile request uri=%s headers=%j', uri, headers);
+      ctx.logger.debug('wopi putRelativeFile request uri=%s headers=%j', wopiUtils.redactWopiUrl(uri), wopiUtils.redactWopiHeaders(headers));
       if (typeof dataStream === 'function') {
         const streamObj = yield dataStream();
         dataStream = streamObj.readStream;
@@ -1046,7 +1104,7 @@ async function renameFile(ctx, wopiParams, name) {
       const headers = {'X-WOPI-Override': 'RENAME_FILE', 'X-WOPI-Lock': commonInfo.lockId, 'X-WOPI-RequestedName': utf7.encode(name)};
       await wopiUtils.fillStandardHeaders(ctx, headers, uri, userAuth.access_token);
 
-      ctx.logger.debug('wopi RenameFile request uri=%s headers=%j', uri, headers);
+      ctx.logger.debug('wopi RenameFile request uri=%s headers=%j', wopiUtils.redactWopiUrl(uri), wopiUtils.redactWopiHeaders(headers));
       const postRes = await wopiEgress.post(ctx, uri, {timeout: tenCallbackRequestTimeout, headers});
       ctx.logger.debug('wopi RenameFile response headers=%j body=%s', postRes.response.headers, postRes.body);
       if (postRes.body) {
@@ -1118,7 +1176,7 @@ async function checkFileInfo(ctx, wopiSrc, access_token, opt_sc, opt_mayPin) {
     const uri = `${wopiSrc}?access_token=${encodeURIComponent(access_token)}`;
     const headers = opt_sc ? {'X-WOPI-SessionContext': opt_sc} : {};
     await wopiUtils.fillStandardHeaders(ctx, headers, uri, access_token);
-    ctx.logger.debug('wopi GET request uri=%s headers=%j', uri, headers);
+    ctx.logger.debug('wopi GET request uri=%s headers=%j', wopiUtils.redactWopiUrl(uri), wopiUtils.redactWopiHeaders(headers));
     // only a launch that carries an access token may pin, and only once its host answered CheckFileInfo
     const mayPin = !!opt_mayPin && !!access_token;
     const getRes = await wopiEgress.download(ctx, uri, {timeout: tenDownloadTimeout, headers, kind: 'checkFileInfo', access_token, mayPin});
@@ -1159,7 +1217,7 @@ async function lock(ctx, command, lockId, fileInfo, userAuth) {
       const uri = `${wopiSrc}?access_token=${encodeURIComponent(access_token)}`;
       const headers = {'X-WOPI-Override': command, 'X-WOPI-Lock': lockId};
       await wopiUtils.fillStandardHeaders(ctx, headers, uri, access_token);
-      ctx.logger.debug('wopi %s request uri=%s headers=%j', command, uri, headers);
+      ctx.logger.debug('wopi %s request uri=%s headers=%j', command, wopiUtils.redactWopiUrl(uri), wopiUtils.redactWopiHeaders(headers));
       const postRes = await wopiEgress.post(ctx, uri, {timeout: tenCallbackRequestTimeout, headers});
       ctx.logger.debug('wopi %s response headers=%j', command, postRes.response.headers);
     } else {
@@ -1192,7 +1250,7 @@ async function unlock(ctx, wopiParams) {
       const uri = `${wopiSrc}?access_token=${encodeURIComponent(access_token)}`;
       const headers = {'X-WOPI-Override': 'UNLOCK', 'X-WOPI-Lock': lockId};
       await wopiUtils.fillStandardHeaders(ctx, headers, uri, access_token);
-      ctx.logger.debug('wopi Unlock request uri=%s headers=%j', uri, headers);
+      ctx.logger.debug('wopi Unlock request uri=%s headers=%j', wopiUtils.redactWopiUrl(uri), wopiUtils.redactWopiHeaders(headers));
       const postRes = await wopiEgress.post(ctx, uri, {timeout: tenCallbackRequestTimeout, headers});
       ctx.logger.debug('wopi Unlock response headers=%j', postRes.response.headers);
     } else {

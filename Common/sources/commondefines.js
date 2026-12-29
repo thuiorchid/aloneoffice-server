@@ -834,7 +834,6 @@ function TaskQueueData(data) {
 
     this['dataKey'] = data['dataKey'];
     this['visibilityTimeout'] = data['visibilityTimeout'];
-    this['queuedAt'] = data['queuedAt'];
   } else {
     this['ctx'] = undefined;
     this['cmd'] = undefined;
@@ -846,7 +845,6 @@ function TaskQueueData(data) {
 
     this['dataKey'] = undefined;
     this['visibilityTimeout'] = undefined;
-    this['queuedAt'] = undefined;
   }
 }
 TaskQueueData.prototype = {
@@ -903,12 +901,6 @@ TaskQueueData.prototype = {
   },
   setVisibilityTimeout(data) {
     return (this['visibilityTimeout'] = data);
-  },
-  getQueuedAt() {
-    return this['queuedAt'];
-  },
-  setQueuedAt(data) {
-    return (this['queuedAt'] = data);
   }
 };
 
@@ -1323,7 +1315,7 @@ function isFinalSavePendingStatusInfo(statusInfo) {
   return statusInfo >= FINAL_SAVE_PENDING_STATUS_INFO;
 }
 
-const buildVersion = '4.1.2';
+const buildVersion = process.env.PRODUCT_VERSION || '4.1.2';
 const buildNumber = 37;
 
 exports.TaskQueueData = TaskQueueData;

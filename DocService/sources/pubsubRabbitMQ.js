@@ -33,11 +33,6 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-/*
- * SPDX-FileCopyrightText: Euro-Office contributors
- * Modified by Euro-Office contributors, see MODIFICATIONS.txt
- */
-
 'use strict';
 const config = require('config');
 const events = require('events');
@@ -48,7 +43,13 @@ const commonDefines = require('./../../Common/sources/commondefines');
 const rabbitMQCore = require('./../../Common/sources/rabbitMQCore');
 const activeMQCore = require('./../../Common/sources/activeMQCore');
 
-const cfgQueueType = config.get('queue.type');
+const profile = (process.env.PRODUCT_PROFILE || '').trim().toLowerCase();
+const cfgQueueType = (process.env.QUEUE_TYPE || '').trim().toLowerCase()
+  || ((profile === 'word-only' || profile === 'office-suite') ? 'memory' : config.get('queue.type'));
+if (cfgQueueType === 'memory') {
+  module.exports = require('./pubsubMemory');
+  return;
+}
 const cfgRabbitExchangePubSub = config.util.cloneDeep(config.get('rabbitmq.exchangepubsub'));
 const cfgRabbitQueuePubsub = config.util.cloneDeep(config.get('rabbitmq.queuepubsub'));
 const cfgActiveTopicPubSub = constants.ACTIVEMQ_TOPIC_PREFIX + config.get('activemq.topicpubsub');

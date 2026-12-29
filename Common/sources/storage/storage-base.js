@@ -150,9 +150,7 @@ async function copyPath(ctx, sourcePath, destinationPath, opt_specialDirSrc, opt
     })
   );
 }
-// opt_throwOnError: rethrow a storage error instead of returning an empty list,
-// for callers that must not mistake a failed listing for an empty folder.
-async function listObjects(ctx, strPath, opt_specialDir, opt_throwOnError) {
+async function listObjects(ctx, strPath, opt_specialDir) {
   const storageCfg = getStorageCfg(ctx, opt_specialDir);
   const storage = getStorage(storageCfg);
   const prefix = getStoragePath(ctx, '', opt_specialDir);
@@ -163,9 +161,6 @@ async function listObjects(ctx, strPath, opt_specialDir, opt_throwOnError) {
     });
   } catch (e) {
     ctx.logger.error('storage.listObjects:', e);
-    if (opt_throwOnError) {
-      throw e;
-    }
     return [];
   }
 }

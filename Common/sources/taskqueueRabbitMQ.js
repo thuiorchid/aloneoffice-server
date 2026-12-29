@@ -51,7 +51,13 @@ const commonDefines = require('./commondefines');
 const operationContext = require('./operationContext');
 
 const cfgMaxRedeliveredCount = config.get('FileConverter.converter.maxRedeliveredCount');
-const cfgQueueType = config.get('queue.type');
+const profile = (process.env.PRODUCT_PROFILE || '').trim().toLowerCase();
+const cfgQueueType = (process.env.QUEUE_TYPE || '').trim().toLowerCase()
+  || ((profile === 'word-only' || profile === 'office-suite') ? 'memory' : config.get('queue.type'));
+if (cfgQueueType === 'memory') {
+  module.exports = require('./taskqueueMemory');
+  return;
+}
 const cfgVisibilityTimeout = config.get('queue.visibilityTimeout');
 const cfgQueueRetentionPeriod = config.get('queue.retentionPeriod');
 const cfgRabbitQueueConvertTask = config.util.cloneDeep(config.get('rabbitmq.queueconverttask'));
@@ -856,7 +862,6 @@ TaskQueueRabbitMQ.prototype.initPromise = function (isAddTask, isAddResponse, is
 };
 TaskQueueRabbitMQ.prototype.addTask = function (task, priority, opt_expiration, _opt_headers) {
   task.setVisibilityTimeout(cfgVisibilityTimeout);
-  task.setQueuedAt(Date.now());
   return addTaskString(this, JSON.stringify(task), priority, opt_expiration);
 };
 /**
@@ -913,29 +918,6 @@ TaskQueueRabbitMQ.prototype.addDelayed = function (task, ttl, opt_requireConfirm
       resolve();
     }
   });
-};
-/**
- * Number of conversion tasks waiting in the queue.
- * Uses a short-lived channel: a failed check closes its channel, which must not hit the channels tasks are published on.
- * @returns {Promise<number|null>} null if the queue is not RabbitMQ or not connected
- */
-TaskQueueRabbitMQ.prototype.getConvertTaskQueueLength = async function () {
-  if (commonDefines.c_oAscQueueType.rabbitmq !== cfgQueueType || !this.connection) {
-    return null;
-  }
-  const channel = await rabbitMQCore.createChannelPromise(this.connection);
-  channel.on('error', () => {});
-  try {
-    return await new Promise((resolve, reject) => {
-      channel.checkQueue(cfgRabbitQueueConvertTask.name, (err, ok) => (err ? reject(err) : resolve(ok.messageCount)));
-    });
-  } finally {
-    try {
-      channel.close(() => {});
-    } catch {
-      // Already closed by the broker after a failed check
-    }
-  }
 };
 TaskQueueRabbitMQ.prototype.close = function () {
   const t = this;
